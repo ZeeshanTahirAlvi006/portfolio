@@ -35,5 +35,7 @@ if (!parsed.success) {
 export const env = parsed.data;
 
 export const getAllowedOrigins = (): string[] => {
-  return env.CLIENT_URL.split(',').map((origin) => origin.trim()).filter(Boolean);
+  return env.CLIENT_URL.split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
 };
