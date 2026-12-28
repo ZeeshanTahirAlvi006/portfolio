@@ -14,12 +14,16 @@ import { createIntroGlyphGeometries } from './introGlyphs';
 export interface IntroSceneOptions {
   reducedMotion: boolean;
   canExitRef?: { current: boolean };
+  onQuoteFinished?: () => void;
+  onContextLost?: () => void;
   onRevealStart: () => void;
   onComplete: () => void;
 }
 
 export interface IntroSceneHandle {
   skip: () => void;
+  notifyReady: () => void;
+  pauseForFallback: () => void;
   dispose: () => void;
 }
 
@@ -132,7 +136,14 @@ export function startIntroScene(
   canvas: HTMLCanvasElement,
   options: IntroSceneOptions
 ): IntroSceneHandle {
-  const { reducedMotion, canExitRef, onRevealStart, onComplete } = options;
+  const {
+    reducedMotion,
+    canExitRef,
+    onQuoteFinished,
+    onContextLost: onContextLostCb,
+    onRevealStart,
+    onComplete,
+  } = options;
 
   const initialProfile = getQualityProfile();
   let renderer: THREE.WebGLRenderer;
@@ -417,6 +428,8 @@ export function startIntroScene(
   let disposed = false;
   let completed = false;
   let revealStarted = false;
+  let quoteFinished = false;
+  let pausedForFallback = false;
   let exiting = false;
   let contextLost = false;
   let reducedTimer: number | null = null;
@@ -602,9 +615,12 @@ export function startIntroScene(
 
   function renderFrame(elapsed: number, dt: number) {
     const trailDoneAt = timeline.periodLandTime + timeline.bounceDuration;
-    if (!exiting && elapsed >= timeline.holdUntil) {
-      const heroIsReady = canExitRef ? canExitRef.current : true;
-      if (heroIsReady || elapsed >= timeline.holdUntil + 1.8) {
+    if (elapsed >= timeline.holdUntil) {
+      if (!quoteFinished) {
+        quoteFinished = true;
+        onQuoteFinished?.();
+      }
+      if (!exiting && !pausedForFallback && (canExitRef ? canExitRef.current : true)) {
         exiting = true;
       }
     }
@@ -862,8 +878,7 @@ export function startIntroScene(
     e.preventDefault();
     contextLost = true;
     renderer.setAnimationLoop(null);
-    triggerRevealStart();
-    triggerComplete();
+    onContextLostCb?.();
   };
   const onContextRestored = () => {
     contextLost = false;
@@ -882,13 +897,22 @@ export function startIntroScene(
   if (reducedMotion) {
     applyFinalStaticPose();
     reducedTimer = window.setTimeout(() => {
-      triggerRevealStart();
-      triggerComplete();
+      reducedTimer = null;
+      if (disposed || completed) return;
+      if (!quoteFinished) {
+        quoteFinished = true;
+        onQuoteFinished?.();
+      }
+      if (!exiting && !pausedForFallback && (canExitRef ? canExitRef.current : true)) {
+        exiting = true;
+        triggerRevealStart();
+        triggerComplete();
+      }
     }, INTRO_TIMING.reducedMotionHold * 1000);
   } else {
     renderFrame(latestElapsed, 0.016);
     renderer.setAnimationLoop((timeMs) => {
-      if (disposed || contextLost || completed || document.hidden) return;
+      if (disposed || contextLost || completed || pausedForFallback || document.hidden) return;
       timer.update();
       if (minFrameInterval > 17 && timeMs - lastRenderMs < minFrameInterval * 0.9) return;
       lastRenderMs = timeMs;
@@ -897,6 +921,23 @@ export function startIntroScene(
       renderFrame(latestElapsed, dt);
     });
   }
+
+  const notifyReady = () => {
+    if (disposed || completed || exiting || !quoteFinished) return;
+    if (canExitRef && !canExitRef.current) return;
+    exiting = true;
+    renderer.setAnimationLoop(null);
+    triggerRevealStart();
+    if (reducedMotion) {
+      triggerComplete();
+    }
+  };
+
+  const pauseForFallback = () => {
+    if (disposed || completed) return;
+    pausedForFallback = true;
+    renderer.setAnimationLoop(null);
+  };
 
   const skip = () => {
     if (disposed || completed) return;
@@ -948,5 +989,5 @@ export function startIntroScene(
     renderer.dispose();
   };
 
-  return { skip, dispose };
+  return { skip, notifyReady, pauseForFallback, dispose };
 }

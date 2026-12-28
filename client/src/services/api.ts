@@ -18,8 +18,12 @@ function getAuthToken(): string | null {
   return sessionStorage.getItem('admin_token');
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
+async function request<T>(
+  endpoint: string,
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<T> {
+  const { timeoutMs, signal: externalSignal, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
 
   // Send Authorization ONLY for admin routes to keep public GET non-preflighted per README/prompt.md
   if (endpoint.startsWith('/admin')) {
@@ -29,14 +33,53 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     }
   }
 
-  if (options.body && typeof options.body === 'string' && !headers.has('Content-Type')) {
+  if (fetchOptions.body && typeof fetchOptions.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers,
-  });
+  const useTimeout = typeof timeoutMs === 'number' && timeoutMs > 0;
+  const controller = useTimeout ? new AbortController() : null;
+  let timeoutId: number | null = null;
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller?.abort(externalSignal?.reason);
+  };
+
+  if (controller) {
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort(externalSignal.reason);
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${endpoint}`, {
+      ...fetchOptions,
+      headers,
+      signal: controller ? controller.signal : externalSignal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Request timed out while loading portfolio profile.');
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) {
+      window.clearTimeout(timeoutId);
+    }
+    if (controller && externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   const contentType = response.headers.get('content-type');
   let data: any = null;
@@ -65,7 +108,7 @@ export const api = {
   },
 
   async getProfile(): Promise<{ success: boolean; data: IProfile }> {
-    return request('/profile', { cache: 'no-store' });
+    return request('/profile', { cache: 'no-store', timeoutMs: 18000 });
   },
 
   async getProjects(): Promise<{ success: boolean; data: IProject[] }> {

@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { IProfile, IProject } from './types';
 import { api } from './services/api';
 import { useAuth } from './context/AuthContext';
 import { Footer } from './components/layout/Footer';
-import { HeroSection } from './components/portfolio/HeroSection';
+import { HeroLoadReport, HeroSection } from './components/portfolio/HeroSection';
 import { IntroPreloader } from './components/portfolio/IntroPreloader';
 import { FeaturedProject } from './components/portfolio/FeaturedProject';
 import { ProjectsGrid } from './components/portfolio/ProjectsGrid';
@@ -28,7 +28,9 @@ export function App() {
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const [topProject, setTopProject] = useState<IProject | null>(null);
   const [selectedProject, setSelectedProject] = useState<IProject | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [profileLoading, setProfileLoading] = useState<boolean>(true);
+  const [projectsLoading, setProjectsLoading] = useState<boolean>(true);
+  const contentRef = useRef<HTMLDivElement | null>(null);
 
   // Dedicated URL route for Admin CMS (/admin or #admin)
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
@@ -39,26 +41,44 @@ export function App() {
     return !(window.location.pathname === '/admin' || window.location.hash === '#admin');
   });
   const [showIntro, setShowIntro] = useState<boolean>(startedWithIntro);
-  const [heroReady, setHeroReady] = useState<boolean>(!startedWithIntro);
+  const [heroLoad, setHeroLoad] = useState<HeroLoadReport>({
+    status: startedWithIntro ? 'loading' : 'ready',
+  });
+  const [introAttempt, setIntroAttempt] = useState<number>(0);
   const [heroRevealed, setHeroRevealed] = useState<boolean>(!startedWithIntro);
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchProfile = useCallback(async () => {
+    setProfileLoading(true);
     setProfileError(null);
-    setProjectsError(null);
     try {
-      const [profileRes, projectsRes, topProjectRes] = await Promise.allSettled([
-        api.getProfile(),
-        api.getProjects(),
-        api.getTopProject(),
-      ]);
-
-      if (profileRes.status === 'fulfilled' && profileRes.value.data) {
-        setProfile(profileRes.value.data);
+      const profileRes = await api.getProfile();
+      if (profileRes.data) {
+        setProfile(profileRes.data);
       } else {
         setProfile(null);
         setProfileError('Unable to load portfolio profile. Check API connectivity and retry.');
       }
+    } catch (err) {
+      console.error('Error fetching portfolio profile:', err);
+      setProfile(null);
+      setProfileError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to load portfolio profile. Check API connectivity and retry.'
+      );
+    } finally {
+      setProfileLoading(false);
+    }
+  }, []);
+
+  const fetchProjectsData = useCallback(async () => {
+    setProjectsLoading(true);
+    setProjectsError(null);
+    try {
+      const [projectsRes, topProjectRes] = await Promise.allSettled([
+        api.getProjects(),
+        api.getTopProject(),
+      ]);
 
       if (projectsRes.status === 'fulfilled' && projectsRes.value.data) {
         setProjects(projectsRes.value.data);
@@ -73,18 +93,27 @@ export function App() {
         setTopProject(null);
       }
     } catch (err) {
-      console.error('Error fetching portfolio data:', err);
-      setProfileError('Unable to load portfolio profile. Check API connectivity and retry.');
+      console.error('Error fetching portfolio projects:', err);
       setProjects([]);
       setTopProject(null);
       setProjectsError('Unable to load GitHub repositories. Check API connectivity and retry.');
     } finally {
-      setLoading(false);
+      setProjectsLoading(false);
     }
-  };
+  }, []);
+
+  const fetchData = useCallback(async () => {
+    await Promise.all([fetchProfile(), fetchProjectsData()]);
+  }, [fetchProfile, fetchProjectsData]);
+
+  const handleIntroRetry = useCallback(() => {
+    setHeroLoad({ status: 'loading' });
+    setIntroAttempt((n) => n + 1);
+    void fetchProfile();
+  }, [fetchProfile]);
 
   useEffect(() => {
-    fetchData();
+    void fetchData();
 
     // Listen to browser navigation changes
     const handleLocationChange = () => {
@@ -99,7 +128,13 @@ export function App() {
       window.removeEventListener('popstate', handleLocationChange);
       window.removeEventListener('hashchange', handleLocationChange);
     };
-  }, []);
+  }, [fetchData]);
+
+  useEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    el.inert = Boolean(showIntro && !isAdminRoute);
+  }, [showIntro, isAdminRoute]);
 
   useEffect(() => {
     syncPortfolioSeo(profile);
@@ -114,7 +149,9 @@ export function App() {
     <div className="min-h-screen bg-paper text-ink flex flex-col font-sans selection:bg-accent selection:text-accent-ink">
       {showIntro && !isAdminRoute && (
         <IntroPreloader
-          heroReady={heroReady}
+          key={introAttempt}
+          heroLoad={heroLoad}
+          onRetry={handleIntroRetry}
           onRevealStart={() => {
             setHeroRevealed(true);
           }}
@@ -122,42 +159,45 @@ export function App() {
         />
       )}
 
-      {/* Main Portfolio Sections */}
-      <main className="flex-1">
-        <ErrorBoundary>
-          <HeroSection
-            profile={profile}
-            topProject={topProject}
-            projects={projects}
-            loading={loading}
-            error={profileError}
-            revealed={heroRevealed}
-            fromIntro={startedWithIntro}
-            onReady={() => setHeroReady(true)}
+      {/* Main Portfolio Sections (inert while intro/fallback overlay is active) */}
+      <div ref={contentRef} className="flex-1 flex flex-col">
+        <main className="flex-1">
+          <ErrorBoundary>
+            <HeroSection
+              profile={profile}
+              topProject={topProject}
+              projects={projects}
+              loading={profileLoading}
+              error={profileError}
+              revealed={heroRevealed}
+              fromIntro={startedWithIntro}
+              retryNonce={introAttempt}
+              onLoadStatusChange={setHeroLoad}
+              onSelectProject={(p) => setSelectedProject(p)}
+              onRetry={fetchProfile}
+            />
+          </ErrorBoundary>
+
+          <FeaturedProject
+            project={topProject}
             onSelectProject={(p) => setSelectedProject(p)}
-            onRetry={fetchData}
           />
-        </ErrorBoundary>
 
-        <FeaturedProject
-          project={topProject}
-          onSelectProject={(p) => setSelectedProject(p)}
+          <ProjectsGrid
+            projects={projects}
+            loading={projectsLoading}
+            error={projectsError}
+            onRetry={fetchProjectsData}
+            onSelectProject={(p) => setSelectedProject(p)}
+          />
+        </main>
+
+        {/* Footer */}
+        <Footer
+          socialLinks={profile?.socialLinks}
+          fullName={profile?.fullName}
         />
-
-        <ProjectsGrid
-          projects={projects}
-          loading={loading}
-          error={projectsError}
-          onRetry={fetchData}
-          onSelectProject={(p) => setSelectedProject(p)}
-        />
-      </main>
-
-      {/* Footer */}
-      <Footer
-        socialLinks={profile?.socialLinks}
-        fullName={profile?.fullName}
-      />
+      </div>
 
       {/* Project Detail Modal */}
       {selectedProject && (

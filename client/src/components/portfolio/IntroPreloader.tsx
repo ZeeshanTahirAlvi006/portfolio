@@ -5,25 +5,32 @@ import {
   INTRO_TIMING,
   INTRO_WORD,
 } from './intro/introData';
+import type { HeroLoadReport } from './HeroSection';
 import type { IntroSceneHandle } from './intro/introScene';
 import './IntroPreloader.css';
 
+const STALL_TIMEOUT_MS = 20000;
+
 export interface IntroPreloaderProps {
-  heroReady?: boolean;
+  heroLoad: HeroLoadReport;
+  onRetry: () => void;
   onRevealStart: () => void;
   onComplete: () => void;
 }
 
 export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
-  heroReady = true,
+  heroLoad,
+  onRetry,
   onRevealStart,
   onComplete,
 }) => {
+  const isReady = heroLoad.status === 'ready';
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const retryBtnRef = useRef<HTMLButtonElement | null>(null);
   const sceneHandleRef = useRef<IntroSceneHandle | null>(null);
-  const canExitRef = useRef<boolean>(heroReady);
-  canExitRef.current = heroReady;
+  const canExitRef = useRef<boolean>(isReady);
+  canExitRef.current = isReady;
   const prevHtmlOverflowRef = useRef<string>('');
   const prevBodyOverflowRef = useRef<string>('');
   const closingRef = useRef(false);
@@ -36,11 +43,18 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
   onCompleteRef.current = onComplete;
 
   useEffect(() => {
-    canExitRef.current = heroReady;
-  }, [heroReady]);
+    canExitRef.current = isReady;
+  }, [isReady]);
 
   const [useFallback, setUseFallback] = useState(false);
   const [activeFallbackRow, setActiveFallbackRow] = useState(-1);
+  const [quoteFinished, setQuoteFinished] = useState(false);
+  const [stalled, setStalled] = useState(false);
+
+  const showFallback =
+    !closingRef.current &&
+    quoteFinished &&
+    (heroLoad.status === 'error' || (stalled && heroLoad.status === 'loading'));
 
   const releaseBodyScroll = useCallback(() => {
     document.documentElement.style.overflow = prevHtmlOverflowRef.current;
@@ -100,16 +114,48 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
     };
   }, [releaseBodyScroll]);
 
-  // Keyboard Escape skip handler
+  // Keyboard Escape skip handler — strictly disabled until Hero resources are ready
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && canExitRef.current) {
         void handleExit();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleExit]);
+
+  // 20s stall timer: never force-exits, only surfaces the fallback screen if Hero is still loading
+  useEffect(() => {
+    if (isReady) {
+      setStalled(false);
+      return;
+    }
+    const stallTimer = window.setTimeout(() => {
+      if (!closingRef.current && !canExitRef.current) {
+        setStalled(true);
+      }
+    }, STALL_TIMEOUT_MS);
+    return () => window.clearTimeout(stallTimer);
+  }, [isReady]);
+
+  // Auto-exit smoothly once both the quote animation and Hero resources are ready
+  useEffect(() => {
+    if (quoteFinished && isReady && !closingRef.current) {
+      sceneHandleRef.current?.notifyReady();
+      void handleExit();
+    }
+  }, [quoteFinished, isReady, handleExit]);
+
+  // Pause intro WebGL loop and move keyboard focus to Retry when fallback dialog appears
+  useEffect(() => {
+    if (!showFallback) return;
+    sceneHandleRef.current?.pauseForFallback();
+    const rafId = window.requestAnimationFrame(() => {
+      retryBtnRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [showFallback]);
 
   // Lazily load & mount Three.js intro scene on a fresh canvas per lifecycle (StrictMode-safe)
   useEffect(() => {
@@ -122,9 +168,6 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
     stage.replaceChildren(canvas);
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const failsafe = window.setTimeout(() => {
-      void handleExit();
-    }, 12500);
 
     import('./intro/introScene')
       .then(({ startIntroScene }) => {
@@ -132,6 +175,18 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
         const handle = startIntroScene(canvas, {
           reducedMotion,
           canExitRef,
+          onQuoteFinished: () => {
+            if (!cancelled) {
+              setQuoteFinished(true);
+            }
+          },
+          onContextLost: () => {
+            if (!cancelled) {
+              sceneHandleRef.current?.dispose();
+              sceneHandleRef.current = null;
+              setUseFallback(true);
+            }
+          },
           onRevealStart: () => {
             if (closingRef.current) return;
             closingRef.current = true;
@@ -161,14 +216,13 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
 
     return () => {
       cancelled = true;
-      window.clearTimeout(failsafe);
       sceneHandleRef.current?.dispose();
       sceneHandleRef.current = null;
       canvas.remove();
     };
-  }, [emitRevealStart, finishAfterOverlayTransition, handleExit]);
+  }, [emitRevealStart, finishAfterOverlayTransition]);
 
-  // Drive CSS 3D fallback progression if WebGL could not start
+  // Drive CSS 3D fallback progression if WebGL could not start (still gated on Hero readiness)
   useEffect(() => {
     if (!useFallback) return;
 
@@ -179,7 +233,7 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
       setActiveFallbackRow(INTRO_ROWS.length - 1);
       timers.push(
         window.setTimeout(() => {
-          void handleExit();
+          setQuoteFinished(true);
         }, INTRO_TIMING.reducedMotionHold * 1000)
       );
     } else {
@@ -192,7 +246,7 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
       });
       timers.push(
         window.setTimeout(() => {
-          void handleExit();
+          setQuoteFinished(true);
         }, INTRO_TIMING.holdUntil * 1000)
       );
     }
@@ -200,17 +254,24 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
     return () => {
       for (const id of timers) window.clearTimeout(id);
     };
-  }, [handleExit, useFallback]);
+  }, [useFallback]);
+
+  const isErrorState = heroLoad.status === 'error';
+  const fallbackEyebrow = isErrorState ? 'SCENE UNAVAILABLE' : 'STILL LOADING';
+  const fallbackTitle = isErrorState
+    ? 'Hero resources could not load'
+    : 'Taking longer than expected';
+  const fallbackBody = isErrorState
+    ? heroLoad.reason || 'A required profile, texture, or WebGL resource failed to load.'
+    : 'The hero scene and profile assets are still connecting. You can wait, retry from the start, or continue to the portfolio now.';
 
   return (
-    <div
-      ref={overlayRef}
-      className="intro-preloader"
-      role="status"
-      aria-live="polite"
-      aria-label="Loading portfolio"
-    >
-      <p className="sr-only">{INTRO_QUOTE}</p>
+    <div ref={overlayRef} className="intro-preloader">
+      {!showFallback && (
+        <p className="sr-only" role="status" aria-live="polite">
+          {INTRO_QUOTE}
+        </p>
+      )}
 
       {!useFallback ? (
         <div ref={stageRef} className="intro-stage" aria-hidden="true" />
@@ -243,6 +304,43 @@ export const IntroPreloader: React.FC<IntroPreloaderProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {showFallback && (
+        <div
+          className="intro-fallback-screen"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="intro-fallback-title"
+          aria-describedby="intro-fallback-desc"
+        >
+          <div className="intro-fallback-card">
+            <p className="intro-fallback-eyebrow">{fallbackEyebrow}</p>
+            <h2 id="intro-fallback-title" className="intro-fallback-title">
+              {fallbackTitle}
+            </h2>
+            <p id="intro-fallback-desc" className="intro-fallback-desc">
+              {fallbackBody}
+            </p>
+            <div className="intro-fallback-actions">
+              <button
+                ref={retryBtnRef}
+                type="button"
+                className="intro-fallback-retry"
+                onClick={onRetry}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                className="intro-fallback-continue"
+                onClick={() => void handleExit()}
+              >
+                Continue to portfolio
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

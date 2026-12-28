@@ -5,6 +5,13 @@ import TextRotate from '@/components/fancy/text/text-rotate';
 import { IProfile, IProject } from '@/types';
 import './Hero.css';
 
+export type HeroLoadStatus = 'loading' | 'ready' | 'error';
+
+export interface HeroLoadReport {
+  status: HeroLoadStatus;
+  reason?: string;
+}
+
 export interface HeroSectionProps {
   profile: IProfile | null;
   topProject: IProject | null;
@@ -13,9 +20,27 @@ export interface HeroSectionProps {
   error: string | null;
   revealed?: boolean;
   fromIntro?: boolean;
-  onReady?: () => void;
+  retryNonce?: number;
+  onLoadStatusChange?: (report: HeroLoadReport) => void;
   onSelectProject: (project: IProject) => void;
   onRetry: () => void;
+}
+
+function waitForHeroFonts(timeoutMs = 4000): Promise<void> {
+  if (typeof document === 'undefined' || !('fonts' in document) || !document.fonts?.ready) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timerId);
+      resolve();
+    };
+    const timerId = window.setTimeout(finish, timeoutMs);
+    document.fonts.ready.then(finish, finish);
+  });
 }
 
 function splitNameLines(fullName: string): [string, string] {
@@ -40,19 +65,33 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   error,
   revealed = true,
   fromIntro = false,
-  onReady,
+  retryNonce = 0,
+  onLoadStatusChange,
   onRetry,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pausedRef = useRef<boolean>(!revealed);
   const fromIntroRef = useRef<boolean>(fromIntro);
-  const onReadyRef = useRef(onReady);
+  const introStartedAtRef = useRef<number>(performance.now());
+  const onLoadStatusChangeRef = useRef(onLoadStatusChange);
   const heroStartedRef = useRef<boolean>(false);
   const startHeroNowRef = useRef<(() => void) | null>(null);
-  onReadyRef.current = onReady;
+  onLoadStatusChangeRef.current = onLoadStatusChange;
   pausedRef.current = !revealed;
   const [sceneError, setSceneError] = useState('');
+  const [posterFailed, setPosterFailed] = useState(false);
   const [bioHovered, setBioHovered] = useState(false);
+
+  const hasProfile = Boolean(profile);
+  const avatarUrl = profile?.avatarUrl?.trim() || '';
+
+  useEffect(() => {
+    introStartedAtRef.current = performance.now();
+  }, [retryNonce]);
+
+  useEffect(() => {
+    setPosterFailed(false);
+  }, [avatarUrl, retryNonce]);
 
   useEffect(() => {
     pausedRef.current = !revealed;
@@ -61,16 +100,59 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     }
   }, [revealed]);
 
-  // Pre-warm Hero quietly after MISTAKES finishes assembling so it is 100% painted before intro exits
+  // Immediately warm the heroScene chunk and wood texture at t = 0 in parallel with getProfile()
   useEffect(() => {
-    if (loading) return;
+    if (!fromIntroRef.current) return;
+    let cancelled = false;
+    import('./heroScene')
+      .then(({ prefetchHeroAssets }) => {
+        if (!cancelled) prefetchHeroAssets();
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [retryNonce]);
+
+  // Strict readiness pipeline: Profile API + wood/portrait textures + first painted WebGL frame + capped fonts
+  useEffect(() => {
+    if (loading) {
+      onLoadStatusChangeRef.current?.({ status: 'loading' });
+      return;
+    }
+
+    if (!hasProfile) {
+      onLoadStatusChangeRef.current?.({
+        status: 'error',
+        reason: error || 'Unable to load portfolio profile.',
+      });
+      return;
+    }
+
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas) {
+      onLoadStatusChangeRef.current?.({
+        status: 'error',
+        reason: 'Hero canvas element is unavailable.',
+      });
+      return;
+    }
 
     setSceneError('');
     heroStartedRef.current = false;
+    onLoadStatusChangeRef.current?.({ status: 'loading' });
     const stop = new AbortController();
     let timerId: number | null = null;
+
+    if (avatarUrl) {
+      import('./heroScene')
+        .then(({ prefetchHeroAssets }) => {
+          if (!stop.signal.aborted) prefetchHeroAssets(avatarUrl);
+        })
+        .catch(() => undefined);
+    }
+
+    const fontsReady = waitForHeroFonts(4000);
 
     const launch = () => {
       if (heroStartedRef.current || stop.signal.aborted) return;
@@ -79,57 +161,71 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         window.clearTimeout(timerId);
         timerId = null;
       }
-      import('./heroScene')
-        .then(({ startHero }) =>
-          startHero(canvas, profile?.avatarUrl, stop.signal, {
-            pausedRef,
-            initialElapsed: fromIntroRef.current ? 2.4 : 0,
-            onReady: () => {
-              if (!stop.signal.aborted) {
-                onReadyRef.current?.();
-              }
-            },
+
+      const scenePainted = import('./heroScene').then(
+        ({ startHero }) =>
+          new Promise<void>((resolve, reject) => {
+            if (stop.signal.aborted) {
+              resolve();
+              return;
+            }
+            const onAbort = () => resolve();
+            stop.signal.addEventListener('abort', onAbort, { once: true });
+            startHero(canvas, avatarUrl || undefined, stop.signal, {
+              pausedRef,
+              initialElapsed: fromIntroRef.current ? 2.4 : 0,
+              strictPortrait: true,
+              onReady: () => {
+                stop.signal.removeEventListener('abort', onAbort);
+                resolve();
+              },
+            }).catch((err: unknown) => {
+              stop.signal.removeEventListener('abort', onAbort);
+              reject(err);
+            });
           })
-        )
+      );
+
+      Promise.all([scenePainted, fontsReady])
+        .then(() => {
+          if (!stop.signal.aborted) {
+            onLoadStatusChangeRef.current?.({ status: 'ready' });
+          }
+        })
         .catch((err: unknown) => {
           if (!stop.signal.aborted) {
-            setSceneError(err instanceof Error ? err.message : String(err));
-            onReadyRef.current?.();
+            const reason =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Hero 3D scene failed to initialize.';
+            setSceneError(reason);
+            onLoadStatusChangeRef.current?.({ status: 'error', reason });
           }
         });
     };
 
     startHeroNowRef.current = launch;
 
-    // 3-stage non-overlapping schedule:
-    // 1) t = 800ms (idle): prefetch JS module + tier-sized image cache (0 GPU work)
-    // 2) t = 3000ms: quietly build Hero WebGL in yielding slices so it finishes ~3.5s before reveal
-    let prefetchTimerId: number | null = null;
     if (fromIntroRef.current && pausedRef.current) {
-      prefetchTimerId = window.setTimeout(() => {
-        if (stop.signal.aborted || heroStartedRef.current) return;
-        import('./heroScene')
-          .then(({ prefetchHeroAssets }) => {
-            if (!stop.signal.aborted) prefetchHeroAssets(profile?.avatarUrl);
-          })
-          .catch(() => undefined);
-      }, 800);
-      timerId = window.setTimeout(launch, 3000);
+      const elapsed = performance.now() - introStartedAtRef.current;
+      const delayMs = Math.max(0, 1200 - elapsed);
+      if (delayMs === 0) {
+        launch();
+      } else {
+        timerId = window.setTimeout(launch, delayMs);
+      }
     } else {
       launch();
     }
 
     return () => {
       startHeroNowRef.current = null;
-      if (prefetchTimerId !== null) {
-        window.clearTimeout(prefetchTimerId);
-      }
       if (timerId !== null) {
         window.clearTimeout(timerId);
       }
       stop.abort();
     };
-  }, [loading, profile?.avatarUrl]);
+  }, [loading, hasProfile, avatarUrl, error, retryNonce]);
 
   const fullName = profile?.fullName?.trim() || '';
   const [firstLine, secondLine] = splitNameLines(fullName);
@@ -146,11 +242,10 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     return [];
   }, [profile?.bioItems, profile?.bio, profile?.headline]);
 
-  const avatarUrl = profile?.avatarUrl?.trim() || '';
   const portraitAlt = fullName
     ? `Portrait of ${fullName}`
     : 'Portrait of Zeeshan Tahir Alvi';
-  const showPosterImg = Boolean(avatarUrl && (sceneError || !fromIntro));
+  const showPosterImg = Boolean(avatarUrl && !posterFailed && (sceneError || !fromIntro));
   const resumeUrl = profile?.resumeUrl?.trim() || '';
   const socialLinks = (profile?.socialLinks || []).map((link) => ({
     label: formatPlatformLabel(link.platform),
@@ -175,12 +270,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             className="poster"
             src={avatarUrl}
             alt={portraitAlt}
+            onError={() => setPosterFailed(true)}
             {...({ fetchpriority: 'high' } as React.ImgHTMLAttributes<HTMLImageElement>)}
             decoding="async"
           />
         )}
         <canvas
-          key={avatarUrl || 'no-avatar'}
+          key={`${avatarUrl || 'no-avatar'}-${retryNonce}`}
           ref={canvasRef}
           role={!showPosterImg && avatarUrl ? 'img' : undefined}
           aria-label={!showPosterImg && avatarUrl ? portraitAlt : undefined}

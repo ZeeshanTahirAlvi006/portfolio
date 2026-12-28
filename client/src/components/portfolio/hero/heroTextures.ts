@@ -49,13 +49,47 @@ export function prefetchImage(src: string): Promise<void> {
     .catch(() => undefined);
 }
 
-export function loadCrossOriginImage(src: string): Promise<HTMLImageElement> {
+export function loadCrossOriginImage(
+  src: string,
+  timeoutMs = 15000
+): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    let settled = false;
+
+    const cleanup = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      img.onload = null;
+      img.onerror = null;
+    };
+
+    let timeoutId: number | null =
+      timeoutMs > 0
+        ? window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error(`Timed out loading image: ${src}`));
+          }, timeoutMs)
+        : null;
+
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Failed to load image: ${src}`));
+    img.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(img);
+    };
+    img.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`Failed to load image: ${src}`));
+    };
     img.src = src;
   });
 }
@@ -253,7 +287,8 @@ export function buildCroppedPortraitAndDepth(
 export async function loadPortraitAndDepth(
   avatarUrl?: string | null,
   maxAnisotropy = 4,
-  maxDim = 1024
+  maxDim = 1024,
+  strict = true
 ): Promise<PortraitAssets | null> {
   const trimmed = avatarUrl?.trim();
   if (!trimmed) return null;
@@ -262,7 +297,10 @@ export async function loadPortraitAndDepth(
     const img = await loadCrossOriginImage(optimized);
     await yieldToMain();
     return buildCroppedPortraitAndDepth(img, maxAnisotropy, maxDim);
-  } catch {
+  } catch (err) {
+    if (strict) {
+      throw err instanceof Error ? err : new Error('Portrait image failed to load');
+    }
     return null;
   }
 }

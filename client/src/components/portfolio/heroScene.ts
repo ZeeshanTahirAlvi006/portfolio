@@ -35,6 +35,7 @@ import {
 export interface StartHeroOptions {
   pausedRef?: { current: boolean };
   initialElapsed?: number;
+  strictPortrait?: boolean;
   onReady?: () => void;
 }
 
@@ -111,7 +112,12 @@ export async function startHero(
   );
 
   const [portrait, woodPBR] = await Promise.all([
-    loadPortraitAndDepth(avatarUrl, maxAnisotropy, profile.portraitMaxDim),
+    loadPortraitAndDepth(
+      avatarUrl,
+      maxAnisotropy,
+      profile.portraitMaxDim,
+      options?.strictPortrait ?? true
+    ),
     loadWoodPBRTextures(woodUrl, maxAnisotropy, profile.woodTexSize),
   ]);
 
@@ -147,7 +153,7 @@ export async function startHero(
   );
   scene.add(hemi);
 
-  const key = new THREE.SpotLight(0xfff6ee, 300, 38, 0.28, 0.55, 1.75);
+  const key = new THREE.SpotLight(0xfff6ee, 225, 38, 0.36, 0.65, 1.75);
   key.castShadow = useShadows;
   if (useShadows) {
     key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
@@ -172,10 +178,15 @@ export async function startHero(
   redBounce.position.set(0, -2.6, -0.6);
   scene.add(redBounce);
 
+  const centralAmberLight = new THREE.PointLight(0xff6424, 6.8, 11.5, 1.65);
+  centralAmberLight.position.set(0, 0.55, -0.45);
+  scene.add(centralAmberLight);
+
   /* ── Architectural Slatted Wall (6 Uniform Wood InstancedMesh Batches) ── */
   const N = profile.slatCount;
   const PITCH = 0.59;
   const WALL = -2.1;
+  const WALL_DEPTH_SCALE = (20 - WALL) / (20 - 0.4);
   const FLOOR_Y = -4.45;
 
   const slatMat = new THREE.MeshStandardMaterial({
@@ -209,7 +220,7 @@ export async function startHero(
     const manS = Math.min(0.96, (vwVal * 0.45) / meshW);
     const manX = -vwVal * 0.5 + meshW * manS * 0.5 + vwVal * 0.035;
     const manY = -5 + (meshH * manS) / 2 - 0.1;
-    const home = manX + meshW * manS * 0.45;
+    const home = manX * WALL_DEPTH_SCALE;
     return { isStacked, manS, manX, manY, home };
   };
 
@@ -454,11 +465,12 @@ export async function startHero(
   let lastRenderMs = 0;
 
   let vw = 10;
-  let isNarrow = false;
   let home = initHome;
   let manX = initManX;
   let manS = initManS;
   let baseKeyY = 3.2;
+  let spotTargetY = 0.2;
+  let columnX = 0;
 
   function size() {
     const w = Math.max(1, canvas.clientWidth || window.innerWidth);
@@ -482,7 +494,6 @@ export async function startHero(
     vw = (10 * w) / h;
 
     const layout = computePortraitLayout(w, h, vw, MW, MH);
-    isNarrow = layout.isStacked;
     manS = layout.manS;
     manX = layout.manX;
     const manY = layout.manY;
@@ -497,12 +508,32 @@ export async function startHero(
     const portW = MW * manS;
     const portH = MH * manS;
 
-    baseKeyY = manY + portH * 0.55;
-    key.position.set(manX + portW * 1.1, baseKeyY, 7.5);
-    key.target.position.set(manX + portW * 0.22, manY + portH * 0.18, WALL);
+    const wallBehindX = manX * WALL_DEPTH_SCALE;
+    spotTargetY = manY + portH * (layout.isStacked ? 0.08 : 0.14);
+    const wallBehindY = spotTargetY * WALL_DEPTH_SCALE;
+
+    baseKeyY = spotTargetY + portH * 0.16;
+    key.position.set(manX, baseKeyY, 7.5);
+    key.target.position.set(wallBehindX, wallBehindY, WALL);
     key.target.updateMatrixWorld();
     if (useShadows) {
       key.shadow.camera.updateProjectionMatrix();
+    }
+
+    redBackLight.position.y = spotTargetY;
+    columnX = layout.isStacked
+      ? 0
+      : Math.max(-1.2, Math.min(-0.2, (manX + portW * 0.5) * 0.45));
+    centralAmberLight.position.set(
+      columnX,
+      layout.isStacked ? spotTargetY + 0.4 : 0.55,
+      -0.45
+    );
+    glowMaterial.uniforms.uViewWidth.value = vw;
+    glowMaterial.uniforms.uColumnX.value = columnX;
+    godRaysMat.uniforms.uColumnX.value = columnX;
+    if (causticsMat) {
+      causticsMat.uniforms.uGlassX.value = home;
     }
 
     if (pm) {
@@ -536,7 +567,8 @@ export async function startHero(
     const b = canvas.getBoundingClientRect();
     tx = ((e.clientX - b.left) / b.width) * 2 - 1;
     ty = 1 - ((e.clientY - b.top) / b.height) * 2;
-    aim = ((tx * vw) / 2) * 1.1;
+    const maxOffset = Math.min(MW * manS * 0.16, vw * 0.065);
+    aim = home + tx * maxOffset;
     lastPointer = performance.now();
   };
   window.addEventListener('pointermove', move, { passive: true });
@@ -577,14 +609,13 @@ export async function startHero(
       ty = 0;
     }
 
+    const swayAmp = Math.min(MW * manS * 0.09, vw * 0.035);
     const goal =
       aim ??
       home +
         (still
           ? 0
-          : (isNarrow ? vw * 0.1 : vw * 0.13) *
-            (1 - Math.cos((T - 2) * 0.42)) *
-            (T > 2 ? 1 : 0));
+          : swayAmp * Math.sin((T - 2) * 0.42) * (T > 2 ? 1 : 0));
 
     const k = 1 - Math.exp(-dt * (T < 2.4 ? 1.9 : 2.8));
     lx = still ? goal : lx + (goal - lx) * k;
@@ -618,20 +649,25 @@ export async function startHero(
 
     glowMaterial.uniforms.x.value = lx;
     glowMaterial.uniforms.p.value = on;
+    const colX = columnX + (lx - home) * 0.22;
+    glowMaterial.uniforms.uColumnX.value = colX;
+    godRaysMat.uniforms.uColumnX.value = colX;
+    centralAmberLight.position.x = colX;
+    centralAmberLight.intensity = 6.8 * on;
     redBackLight.position.x = lx;
     redBackLight.intensity = 14 * on;
     redBounce.position.x = lx;
     redBounce.intensity = 5.2 * on;
 
     if (pm) {
-      pm.uniforms.lp.value.set(lx, 0.6, WALL);
+      pm.uniforms.lp.value.set(lx, spotTargetY, WALL);
       pm.uniforms.p.value = on;
       pm.uniforms.show.value = ease((T - 0.5) / 1.8);
       pm.uniforms.t.value = T % 7;
     }
 
     const keyOn = ease((T - 0.35) / 1.8);
-    key.intensity = 300 * keyOn;
+    key.intensity = 225 * keyOn;
     if (!still) {
       key.position.y = baseKeyY + py * 0.35;
       if (pm) {
@@ -698,7 +734,12 @@ export async function startHero(
   const firstT = still ? 20 : Math.max(0.016, initialElapsed);
   let simElapsed = firstT;
   renderStep(firstT, 0.016, performance.now());
-  options?.onReady?.();
+  let readyRafId: number | null = window.requestAnimationFrame(() => {
+    readyRafId = null;
+    if (!signal?.aborted) {
+      options?.onReady?.();
+    }
+  });
 
   const runLoop = () => {
     if (still) return;
@@ -760,6 +801,10 @@ export async function startHero(
   canvas.addEventListener('webglcontextrestored', onContextRestored);
 
   signal?.addEventListener('abort', () => {
+    if (readyRafId !== null) {
+      window.cancelAnimationFrame(readyRafId);
+      readyRafId = null;
+    }
     R.setAnimationLoop(null);
     timer.dispose();
     ro.disconnect();

@@ -269,7 +269,10 @@
   width: 100%;
   max-width: var(--container, 1400px);
   margin-inline: auto;
-  padding: 12px max(5vw, 24px) max(24px, env(safe-area-inset-bottom));
+  padding-block: 14px
+    max(clamp(32px, 4vh, 44px), calc(24px + env(safe-area-inset-bottom, 0px)));
+  padding-inline: max(5vw, 24px, env(safe-area-inset-left, 0px))
+    max(5vw, 24px, env(safe-area-inset-right, 0px));
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -286,13 +289,17 @@
   display: inline-flex;
   align-items: center;
   min-block-size: 40px;
-  min-inline-size: 24px;
+  min-inline-size: 28px;
   padding-block: 8px;
   font-weight: 400;
-  color: rgba(255, 255, 255, 0.80);
-  background: linear-gradient(currentColor, currentColor) 0 calc(100% - 6px) / 0 1.5px
+  color: rgba(255, 255, 255, 0.90);
+  background: linear-gradient(currentColor, currentColor) 0 calc(100% - 7px) / 0 1.5px
     no-repeat;
   transition: background-size 0.3s ease, color 0.22s ease;
+}
+
+.hero .hero-footer a:not(:first-child) {
+  justify-content: center;
 }
 
 @media (hover: hover) {
@@ -310,8 +317,8 @@
 .hero .hero-footer a:first-child {
   margin-inline-end: auto;
   font-weight: 400;
-  color: rgba(255, 255, 255, 0.84);
-  background-image: linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.5));
+  color: rgba(255, 255, 255, 0.94);
+  background-image: linear-gradient(rgba(255, 255, 255, 0.68), rgba(255, 255, 255, 0.68));
   background-size: 100% 1.5px;
 }
 
@@ -330,6 +337,7 @@
 @media (pointer: coarse) {
   .hero .hero-footer a {
     min-block-size: 44px;
+    min-inline-size: 44px;
   }
 }
 
@@ -497,14 +505,15 @@
   }
 
   .hero .hero-footer {
-    padding-inline: max(clamp(24px, 5vw, 48px), env(safe-area-inset-left))
-      max(clamp(24px, 5vw, 48px), env(safe-area-inset-right));
-    padding-block: 4px max(24px, env(safe-area-inset-bottom));
+    padding-inline: max(clamp(24px, 5vw, 48px), env(safe-area-inset-left, 0px))
+      max(clamp(24px, 5vw, 48px), env(safe-area-inset-right, 0px));
+    padding-block: 8px max(32px, calc(24px + env(safe-area-inset-bottom, 0px)));
     gap: 4px 28px;
   }
 
   .hero .hero-footer a {
     min-block-size: 44px;
+    min-inline-size: 32px;
     padding-block: 8px;
   }
 }
@@ -556,9 +565,9 @@
   }
 
   .hero .hero-footer {
-    padding-inline: max(20px, env(safe-area-inset-left))
-      max(20px, env(safe-area-inset-right));
-    padding-block: 4px max(20px, env(safe-area-inset-bottom));
+    padding-inline: max(20px, env(safe-area-inset-left, 0px))
+      max(20px, env(safe-area-inset-right, 0px));
+    padding-block: 8px max(28px, calc(20px + env(safe-area-inset-bottom, 0px)));
     gap: 2px 24px;
   }
 

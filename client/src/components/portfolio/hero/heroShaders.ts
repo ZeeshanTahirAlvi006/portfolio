@@ -15,6 +15,8 @@ export function createGlowMaterial(directOutput = false): THREE.ShaderMaterial {
     uniforms: {
       x: { value: 0 },
       p: { value: 1 },
+      uColumnX: { value: 0 },
+      uViewWidth: { value: 18 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldPos;
@@ -27,6 +29,8 @@ export function createGlowMaterial(directOutput = false): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       uniform float x;
       uniform float p;
+      uniform float uColumnX;
+      uniform float uViewWidth;
       varying vec3 vWorldPos;
 
       void main() {
@@ -36,7 +40,15 @@ export function createGlowMaterial(directOutput = false): THREE.ShaderMaterial {
         vec3 velvet = vec3(0.92, 0.04, 0.018) * exp(-d * d * 0.14) * 0.56;
         vec3 mid = vec3(1.0, 0.085, 0.036) * exp(-d * d * 0.95) * 0.62;
         vec3 core = vec3(1.25, 0.24, 0.11) * exp(-d * d * 8.5);
-        vec3 col = (velvet + mid + core) * v * p + vec3(0.0024, 0.0012, 0.0012);
+
+        float dCol = vWorldPos.x - uColumnX - vWorldPos.y * 0.06;
+        float vCol = exp(-vWorldPos.y * vWorldPos.y * 0.028);
+        float colQuiet = 1.0 - 0.55 * smoothstep(uViewWidth * 0.04, uViewWidth * 0.28, vWorldPos.x);
+        vec3 amberWide = vec3(0.96, 0.19, 0.045) * exp(-dCol * dCol * 0.16) * 0.14;
+        vec3 amberCore = vec3(1.10, 0.38, 0.10) * exp(-dCol * dCol * 0.85) * 0.14;
+        vec3 amberCol = (amberWide + amberCore) * vCol * colQuiet;
+
+        vec3 col = ((velvet + mid + core) * v + amberCol) * p + vec3(0.0024, 0.0012, 0.0012);
         gl_FragColor = vec4(col, 1.0);
         ${outputChunks(directOutput)}
       }
@@ -54,6 +66,7 @@ export function createVolumetricRaysMaterial(
 ): THREE.ShaderMaterial {
   const uniforms = {
     uLightX: { value: 0 },
+    uColumnX: { value: 0 },
     uPower: { value: 1 },
     uTime: { value: 0 },
     uWallZ: { value: wallZ },
@@ -85,6 +98,7 @@ export function createVolumetricRaysMaterial(
       `,
       fragmentShader: /* glsl */ `
         uniform float uLightX;
+        uniform float uColumnX;
         uniform float uPower;
         uniform float uViewWidth;
         varying vec3 vWorldPos;
@@ -98,8 +112,10 @@ export function createVolumetricRaysMaterial(
           float copyQuiet = 1.0 - 0.65 * smoothstep(uViewWidth * 0.01, uViewWidth * 0.26, vWorldPos.x)
             * (1.0 - smoothstep(1.2, 4.4, abs(vWorldPos.y - 0.4)));
           float glow = lateral * vertical * copyQuiet * uPower;
-          vec3 col = vec3(1.0, 0.12, 0.05) * glow * 0.22;
-          gl_FragColor = vec4(col, clamp(glow * 0.38, 0.0, 1.0));
+          float dxCol = vWorldPos.x - (uColumnX + vWorldPos.y * 0.06);
+          float colBeam = exp(-dxCol * dxCol * 0.42) * vertical * copyQuiet * uPower;
+          vec3 col = vec3(1.0, 0.12, 0.05) * glow * 0.22 + vec3(1.0, 0.40, 0.13) * colBeam * 0.11;
+          gl_FragColor = vec4(col, clamp(glow * 0.38 + colBeam * 0.26, 0.0, 1.0));
           ${outputChunks(directOutput)}
         }
       `,
@@ -123,6 +139,7 @@ export function createVolumetricRaysMaterial(
     `,
     fragmentShader: /* glsl */ `
       uniform float uLightX;
+      uniform float uColumnX;
       uniform float uPower;
       uniform float uTime;
       uniform float uWallZ;
@@ -231,7 +248,12 @@ export function createVolumetricRaysMaterial(
         float core = hazeTint / float(STEPS);
         vec3 col = vec3(1.0, 0.085, 0.038) * norm * 0.30 + vec3(1.0, 0.34, 0.17) * core * 0.14;
         col *= phaseScale * uPower;
-        gl_FragColor = vec4(col, clamp(norm * uPower * 0.48, 0.0, 1.0));
+        float dxCol = vWorldPos.x - (uColumnX + vWorldPos.y * 0.06);
+        float colBeam = exp(-dxCol * dxCol * 0.42) * exp(-vWorldPos.y * vWorldPos.y * 0.034);
+        float colCopyQuiet = 1.0 - 0.65 * smoothstep(uViewWidth * 0.01, uViewWidth * 0.26, vWorldPos.x)
+          * (1.0 - smoothstep(1.2, 4.4, abs(vWorldPos.y - 0.4)));
+        col += vec3(1.0, 0.40, 0.13) * colBeam * colCopyQuiet * uPower * 0.11;
+        gl_FragColor = vec4(col, clamp((norm * 0.48 + colBeam * colCopyQuiet * 0.24) * uPower, 0.0, 1.0));
         ${outputChunks(directOutput)}
       }
     `,
@@ -543,25 +565,28 @@ export function createPortraitMaterial(
         // Grazing warm rim along right-facing glasses, cheek, and jacket silhouette
         float rightKeyRim = fresnel * max(0.0, dot(N, Lk)) * 0.16;
 
-        // Tightened moving crimson backlight rim + subsurface wrap
+        // Centered crimson backlight rim + subtle directional bias as light sways
         vec2 L2 = lp.xy - vWorldPos.xy;
         L2.y *= 0.25;
         float far = length(L2);
-        L2 /= far + 0.001;
+        vec2 L2Dir = L2 / (far + 0.001);
         vec2 n2 = -g / (length(g) + 0.03);
-        float dirRim = pow(max(dot(n2, L2), 0.0), 1.45) * pow(1.0 - d, 1.75);
-        float fresnelRed = fresnel * max(0.0, dot(N.xy, L2)) * 0.45;
+        float edgeSilhouette = pow(1.0 - d, 1.75);
+        float dirBias = 0.55 + 0.45 * max(dot(n2, L2Dir), 0.0);
+        float dirRim = edgeSilhouette * dirBias * (0.45 + 0.55 * fresnel);
+        float fresnelRed = fresnel * (0.35 + 0.65 * max(0.0, dot(N.xy, L2Dir))) * 0.35;
         float redFalloff = exp(-far * 0.22) * p;
         float rim = (dirRim + fresnelRed * (1.0 - d * 0.65)) * redFalloff;
 
         vec3 lit = albedo * (0.76 + keyWrap * 0.34);
         lit += vec3(1.0, 0.94, 0.88) * (keySpec + rightKeyRim);
         lit += vec3(0.45, 0.58, 0.82) * coolRim;
-        lit += vec3(1.05, 0.12, 0.06) * rim * (0.5 + lum * 1.4);
+        lit += vec3(1.05, 0.12, 0.06) * rim * (0.42 + lum * 1.15);
 
-        // Subtle red light wrap kissing the right shoulder/edge
-        float rightWrap = smoothstep(0.52, 0.96, vUv.x) * pow(1.0 - d, 1.25) * (0.45 + 0.55 * fresnel);
-        lit += vec3(0.86, 0.15, 0.15) * rightWrap * 0.18 * p;
+        // Balanced symmetric crimson edge wrap around both shoulders & head silhouette
+        float sideMask = smoothstep(0.18, 0.5, abs(vUv.x - 0.5));
+        float haloWrap = sideMask * pow(1.0 - d, 1.35) * (0.45 + 0.55 * fresnel);
+        lit += vec3(0.86, 0.15, 0.15) * haloWrap * 0.16 * p;
 
         // Bottom 35% fade mask so the lower jacket melts cleanly into the dark floor
         float bottomFade = smoothstep(0.0, 0.35, vUv.y);

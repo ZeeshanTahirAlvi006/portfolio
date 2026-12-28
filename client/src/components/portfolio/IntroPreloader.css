@@ -115,3 +115,188 @@
   color: var(--color-focus, #f2542d);
   text-shadow: 0 0 20px color-mix(in oklch, var(--color-accent-hover, #f54527) 45%, transparent);
 }
+
+/* Dark editorial fallback dialog when Hero resources fail or stall past 20s */
+.intro-fallback-screen {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top, 0px))
+    max(20px, env(safe-area-inset-right, 0px))
+    max(24px, env(safe-area-inset-bottom, 0px))
+    max(20px, env(safe-area-inset-left, 0px));
+  background: rgba(8, 6, 6, 0.88);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .intro-fallback-screen {
+    animation: intro-fallback-fade 320ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+
+  .intro-fallback-card {
+    animation: intro-fallback-rise 380ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro-fallback-screen {
+    animation: intro-fallback-fade 200ms ease both;
+  }
+}
+
+@keyframes intro-fallback-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes intro-fallback-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.intro-fallback-card {
+  width: 100%;
+  max-inline-size: 460px;
+  padding: clamp(24px, 5vw, 36px);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0f0b0b;
+  color: #f6f1ee;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+.intro-fallback-eyebrow {
+  margin: 0 0 12px;
+  font-family: var(--font-mono, "JetBrains Mono", ui-monospace, monospace);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(246, 241, 238, 0.72);
+}
+
+.intro-fallback-title {
+  margin: 0 0 12px;
+  font-family: "Bricolage Grotesque", var(--font-display, "Syne", system-ui, sans-serif);
+  font-size: clamp(1.5rem, 1.15rem + 1.2vw, 2rem);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+  color: #f6f1ee;
+}
+
+.intro-fallback-desc {
+  margin: 0 0 24px;
+  font-family: var(--font-body, "Inter", system-ui, sans-serif);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.55;
+  text-wrap: pretty;
+  color: rgba(246, 241, 238, 0.8);
+}
+
+.intro-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.intro-fallback-retry,
+.intro-fallback-continue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 44px;
+  min-inline-size: 44px;
+  padding: 10px 22px;
+  border-radius: 8px;
+  font-family: var(--font-body, "Inter", system-ui, sans-serif);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    background-color 0.22s ease,
+    border-color 0.22s ease,
+    color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.intro-fallback-retry {
+  background: #d91e18;
+  color: #ffffff;
+  border: 1px solid transparent;
+}
+
+.intro-fallback-continue {
+  background: rgba(10, 10, 10, 0.72);
+  color: #f6f1ee;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+}
+
+@media (hover: hover) {
+  .intro-fallback-retry:hover {
+    background: #bc1814;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
+  }
+
+  .intro-fallback-continue:hover {
+    border-color: #ffffff;
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+}
+
+.intro-fallback-screen button:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 3px;
+}
+
+@media (forced-colors: active) {
+  .intro-fallback-card {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+
+  .intro-fallback-eyebrow,
+  .intro-fallback-title,
+  .intro-fallback-desc {
+    color: CanvasText;
+  }
+
+  .intro-fallback-retry {
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
+  }
+
+  .intro-fallback-continue {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+
+  .intro-fallback-screen button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+}
