@@ -1,0 +1,68 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "hero",
+  "shape": "Photographic",
+  "theme": "brand (obsidian + crimson)",
+  "axes": "dark/grotesk-sans/chromatic-red",
+  "hero": "Poster",
+  "nav": "none",
+  "footer": "colophon",
+  "imagery": "left-anchored monochrome portrait looking into right-side headline + lazy Three.js architectural 3D slats and orbital rings (inspiration2.mp4)",
+  "photos": [],
+  "entry": "hero-poster-3d",
+  "fingerprint": "dark/grotesk-sans/chromatic-red/Poster/hire/threejs",
+  "sections": [
+   "Hero (Poster)"
+  ],
+  "signature": "Right-aligned VerticalCutReveal title in portrait sightline, navbar and eyebrow removed, lazy Three.js 3D crimson orbital ring + metallic slats, bottom 3-zone bar with TextRotate reel + Pause/Play",
+  "waived": [],
+  "prompt": "text on right side looking at text, remove navbar, remove eyebrow line, use inspiration2.mp4 for 3D designing",
+  "date": "2026-12-28"
+ },
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "hero",
+  "shape": "Photographic",
+  "theme": "brand (obsidian + crimson)",
+  "axes": "dark/grotesk-sans/chromatic-red",
+  "hero": "Poster",
+  "nav": "edge-aligned",
+  "footer": "colophon",
+  "imagery": "full-bleed monochrome background portrait with halftone, crimson ring, and directional obsidian scrim",
+  "photos": [],
+  "entry": "hero-poster-revamp",
+  "fingerprint": "dark/grotesk-sans/chromatic-red/Poster/hire/fancy",
+  "sections": [
+   "Hero (Poster)"
+  ],
+  "signature": "VerticalCutReveal poster display title, LetterSwapForward CTAs, full-bleed monochrome portrait backdrop with scrim and crimson ring, bottom 3-zone bar with TextRotate project reel + Pause/Play",
+  "waived": [],
+  "prompt": "adjust the picture and use it as background - fix tiny headline and empty hero canvas",
+  "date": "2026-12-28"
+ },
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "hero",
+  "shape": "Photographic",
+  "theme": "brand (obsidian + crimson)",
+  "axes": "dark/grotesk-sans/chromatic-red",
+  "hero": "Stage",
+  "nav": "edge-aligned",
+  "footer": "colophon",
+  "imagery": "monochrome halftone user portrait with crimson ring + live project reel",
+  "photos": [],
+  "entry": "hero-revamp",
+  "fingerprint": "dark/grotesk-sans/chromatic-red/Stage/hire/fancy",
+  "sections": [
+   "Hero (Stage)"
+  ],
+  "signature": "VerticalCutReveal display name, LetterSwapForward CTAs, TextRotate live project reel with Pause/Play, UnderlineToBackground handles, ScrambleHover counter and slug",
+  "waived": [],
+  "prompt": "set up Fancy Components and revamp hero with Hallmark using inspiration.mp4 reference",
+  "date": "2026-12-28"
+ }
+]
