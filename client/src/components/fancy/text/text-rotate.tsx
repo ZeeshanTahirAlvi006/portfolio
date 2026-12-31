@@ -119,6 +119,12 @@ interface TextRotateProps {
   auto?: boolean
 
   /**
+   * Whether to enable Motion layout projection.
+   * @default true
+   */
+  layout?: boolean
+
+  /**
    * How to split the text for animation.
    * @default "characters"
    */
@@ -217,6 +223,7 @@ const TextRotate = forwardRef<TextRotateRef, TextRotateProps>(
       staggerFrom = "first",
       loop = true,
       auto = true,
+      layout = true,
       splitBy = "characters",
       onNext,
       mainClassName,
@@ -390,7 +397,7 @@ const TextRotate = forwardRef<TextRotateRef, TextRotateProps>(
       <MotionComponent
         className={cn("flex flex-wrap whitespace-pre-wrap", mainClassName)}
         transition={effectiveTransition}
-        layout={!shouldReduceMotion}
+        layout={layout && !shouldReduceMotion}
         {...props}
       >
         <span className="sr-only">{texts[safeIndex] ?? ""}</span>
@@ -406,7 +413,7 @@ const TextRotate = forwardRef<TextRotateRef, TextRotateProps>(
               splitBy === "lines" && "flex-col w-full"
             )}
             aria-hidden
-            layout={!shouldReduceMotion}
+            layout={layout && !shouldReduceMotion}
           >
             {(splitBy === "characters"
               ? (elements as WordObject[])

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { MotionConfig } from 'motion/react';
+import { MotionConfig, useReducedMotion } from 'motion/react';
 import LetterSwapForward from '@/components/fancy/text/letter-swap-forward-anim';
 import TextRotate from '@/components/fancy/text/text-rotate';
 import { IProfile, IProject } from '@/types';
@@ -81,6 +81,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   const [sceneError, setSceneError] = useState('');
   const [posterFailed, setPosterFailed] = useState(false);
   const [bioHovered, setBioHovered] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
 
   const hasProfile = Boolean(profile);
   const avatarUrl = profile?.avatarUrl?.trim() || '';
@@ -242,6 +243,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     return [];
   }, [profile?.bioItems, profile?.bio, profile?.headline]);
 
+  const primaryRoleLine = bioLines[0] || profile?.headline?.trim() || '';
+
   const portraitAlt = fullName
     ? `Portrait of ${fullName}`
     : 'Portrait of Zeeshan Tahir Alvi';
@@ -315,29 +318,37 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   </h1>
                 )}
 
-                {bioLines.length === 1 && <p className="role">{bioLines[0]}</p>}
-                {bioLines.length > 1 && (
+                {primaryRoleLine && (prefersReducedMotion || bioLines.length <= 1) && (
+                  <p className="role min-h-[1.5rem] overflow-hidden">{primaryRoleLine}</p>
+                )}
+                {!prefersReducedMotion && bioLines.length > 1 && (
                   <div
-                    className="role role-rotating"
+                    className="role role-rotating min-h-[1.5rem] overflow-hidden"
                     onMouseEnter={() => setBioHovered(true)}
                     onMouseLeave={() => setBioHovered(false)}
                   >
+                    <span className="role-sizer" aria-hidden="true">
+                      {bioLines.map((line, idx) => (
+                        <span key={idx} className="role-sizer-item">
+                          {line}
+                        </span>
+                      ))}
+                    </span>
                     <TextRotate
                       key={bioLines.join('\u0000')}
                       texts={bioLines}
                       as="span"
                       mainClassName="role-rotate-text"
-                      splitBy="words"
-                      staggerFrom="first"
-                      staggerDuration={0.03}
-                      initial={{ y: '100%', opacity: 0 }}
+                      splitBy="lines"
+                      staggerDuration={0}
+                      initial={{ y: 8, opacity: 0 }}
                       animate={{ y: 0, opacity: 1 }}
-                      exit={{ y: '-120%', opacity: 0 }}
+                      exit={{ y: -8, opacity: 0 }}
                       animatePresenceMode="wait"
-                      splitLevelClassName="overflow-hidden pb-[0.08em]"
-                      transition={{ type: 'spring', damping: 30, stiffness: 320 }}
-                      rotationInterval={3200}
+                      transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                      rotationInterval={3000}
                       auto={revealed && !bioHovered}
+                      layout={false}
                     />
                   </div>
                 )}

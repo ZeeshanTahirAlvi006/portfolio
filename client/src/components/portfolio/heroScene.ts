@@ -1,36 +1,17 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { Reflector } from 'three/addons/objects/Reflector.js';
 import woodUrl from '@/assets/hero/wood.jpg';
 import { createFpsWatchdog, getQualityProfile, yieldToMain } from '@/utils/gpuTier';
 import {
-  createStudioEnvironment,
   loadPortraitAndDepth,
-  loadWoodPBRTextures,
+  loadWoodTexture,
   optimizeCloudinaryPortraitUrl,
   prefetchImage,
-  StudioEnvironment,
 } from './hero/heroTextures';
 import {
-  createBaseSlatGeometry,
-  createBeveledSlatGeometry,
   createDisplacedPortraitGeometry,
-  createDustMotes,
-  SLAT_WIDTH,
+  createWoodSlatGeometry,
 } from './hero/heroGeometry';
-import {
-  createAnalyticalFloorMaterial,
-  createCausticsMaterial,
-  createGlowMaterial,
-  createObsidianReflectorShader,
-  createPortraitMaterial,
-  createVolumetricRaysMaterial,
-  OpticalFinishShader,
-} from './hero/heroShaders';
+import { createGlowMaterial, createPortraitMaterial } from './hero/heroShaders';
 
 export interface StartHeroOptions {
   pausedRef?: { current: boolean };
@@ -56,7 +37,7 @@ export function prefetchHeroAssets(avatarUrl?: string | null): void {
   }
 }
 
-/* Starts the adaptive hero 3D scene on a <canvas>. Abort the signal to stop it and free the GPU. */
+/* Starts the lightweight interactive hero 3D scene on a <canvas>. Abort the signal to stop it and free the GPU. */
 export async function startHero(
   canvas: HTMLCanvasElement,
   avatarUrl?: string | null,
@@ -87,7 +68,6 @@ export async function startHero(
   }
 
   const profile = getQualityProfile(gl);
-  const directOutput = !profile.useComposer;
   const useShadows = profile.shadowMapSize > 0;
 
   R.setClearColor(0x080606, 1);
@@ -97,34 +77,31 @@ export async function startHero(
   R.toneMapping = THREE.ACESFilmicToneMapping;
   R.toneMappingExposure = 1.0;
 
-  const maxAnisotropy = Math.min(4, R.capabilities.getMaxAnisotropy());
+  const maxAnisotropy = Math.min(8, R.capabilities.getMaxAnisotropy());
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x080606);
-  scene.fog = new THREE.FogExp2(0x080606, 0.028);
-
   // At z = 0 the camera sees exactly 10 units of vertical height
   const cam = new THREE.PerspectiveCamera(
     (2 * Math.atan(5 / 20) * 180) / Math.PI,
     1,
     0.1,
-    65
+    60
   );
 
-  const [portrait, woodPBR] = await Promise.all([
+  const [portrait, wood] = await Promise.all([
     loadPortraitAndDepth(
       avatarUrl,
       maxAnisotropy,
       profile.portraitMaxDim,
       options?.strictPortrait ?? true
     ),
-    loadWoodPBRTextures(woodUrl, maxAnisotropy, profile.woodTexSize),
+    loadWoodTexture(woodUrl, maxAnisotropy),
   ]);
 
   if (signal?.aborted) {
     portrait?.man.dispose();
     portrait?.depth.dispose();
-    woodPBR.dispose();
+    wood.dispose();
     R.dispose();
     return;
   }
@@ -133,128 +110,46 @@ export async function startHero(
   if (signal?.aborted) {
     portrait?.man.dispose();
     portrait?.depth.dispose();
-    woodPBR.dispose();
+    wood.dispose();
     R.dispose();
     return;
   }
 
-  let studioEnv: StudioEnvironment | null = null;
-  if (profile.useStudioEnv) {
-    studioEnv = createStudioEnvironment(R);
-    scene.environment = studioEnv.envMap;
-    scene.environmentIntensity = 0.22;
-  }
-
-  /* ── Lightweight Lighting Rig (zero RectAreaLight / LTC overhead) ── */
-  const hemi = new THREE.HemisphereLight(
-    0xffe8dc,
-    0x100707,
-    profile.useStudioEnv ? 0.16 : 0.28
-  );
-  scene.add(hemi);
-
-  const key = new THREE.SpotLight(0xfff6ee, 225, 38, 0.36, 0.65, 1.75);
-  key.castShadow = useShadows;
-  if (useShadows) {
-    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
-    key.shadow.radius = 2.0;
-    key.shadow.bias = -0.0003;
-    key.shadow.normalBias = 0.02;
-    key.shadow.camera.near = 2.5;
-    key.shadow.camera.far = 26;
-  }
-  scene.add(key, key.target);
-
-  const coolRim = new THREE.DirectionalLight(0x7c9ad4, 0.1);
-  coolRim.position.set(-12, 6.5, 9);
-  scene.add(coolRim);
-
-  // Lightweight PointLights replacing both RectAreaLights (eliminates LTC 2D texture lookups per pixel)
-  const redBackLight = new THREE.PointLight(0xff2412, 14, 18, 1.35);
-  redBackLight.position.set(0, 0.2, -3.3);
-  scene.add(redBackLight);
-
-  const redBounce = new THREE.PointLight(0xff1e10, 5.2, 16, 1.3);
-  redBounce.position.set(0, -2.6, -0.6);
-  scene.add(redBounce);
-
-  const centralAmberLight = new THREE.PointLight(0xff6424, 6.8, 11.5, 1.65);
-  centralAmberLight.position.set(0, 0.55, -0.45);
-  scene.add(centralAmberLight);
-
-  /* ── Architectural Slatted Wall (6 Uniform Wood InstancedMesh Batches) ── */
+  /* ── Slatted Wood Wall (80 uniform wood slats batched into 12 InstancedMeshes) ── */
+  const PITCH = 0.62;
   const N = profile.slatCount;
-  const PITCH = 0.59;
   const WALL = -2.1;
-  const WALL_DEPTH_SCALE = (20 - WALL) / (20 - 0.4);
-  const FLOOR_Y = -4.45;
 
   const slatMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0xc8bfba),
-    map: woodPBR.map,
-    normalMap: woodPBR.normalMap,
-    normalScale: new THREE.Vector2(0.32, 0.32),
-    roughness: 1.0,
-    roughnessMap: woodPBR.roughnessMap,
-    aoMap: woodPBR.aoMap,
-    aoMapIntensity: 0.45,
-    metalness: 0.0,
+    map: wood,
+    bumpMap: wood,
+    bumpScale: 0.8,
+    roughness: 0.62,
+    metalness: 0,
   });
 
-  const computePortraitLayout = (
-    w: number,
-    h: number,
-    vwVal: number,
-    meshW: number,
-    meshH: number
-  ) => {
-    const isStacked = w <= 1024 || w <= h;
-    if (w <= 640) {
-      const manS = Math.min(0.92, (vwVal * 0.94) / meshW, 6.2 / meshH);
-      return { isStacked, manS, manX: 0, manY: 1.25, home: 0 };
-    }
-    if (isStacked) {
-      const manS = Math.min(1.02, (vwVal * 0.72) / meshW, 6.8 / meshH);
-      return { isStacked, manS, manX: 0, manY: 1.05, home: 0 };
-    }
-    const manS = Math.min(0.96, (vwVal * 0.45) / meshW);
-    const manX = -vwVal * 0.5 + meshW * manS * 0.5 + vwVal * 0.035;
-    const manY = -5 + (meshH * manS) / 2 - 0.1;
-    const home = manX * WALL_DEPTH_SCALE;
-    return { isStacked, manS, manX, manY, home };
-  };
-
-  const initW = Math.max(1, canvas.clientWidth || window.innerWidth);
-  const initH = Math.max(1, canvas.clientHeight || window.innerHeight);
-  const initVw = (10 * initW) / initH;
-  const aspect = portrait?.aspect ?? 0.78;
-  const MH = 8.4;
-  const MW = MH * aspect;
-  const initLayout = computePortraitLayout(initW, initH, initVw, MW, MH);
-  const initManS = initLayout.manS;
-  const initManX = initLayout.manX;
-  const initHome = initLayout.home;
-
-  // Bucket all wood slats into the 6 atlas strips (6 opaque draw calls total)
-  const stripBuckets: number[][] = [[], [], [], [], [], []];
-
+  const buckets: number[][] = Array.from({ length: 12 }, () => []);
   for (let i = 0; i < N; i++) {
     const strip = (i * 5 + (i >> 2)) % 6;
-    stripBuckets[strip].push(i);
+    const flip = i % 2;
+    buckets[strip * 2 + flip].push(i);
   }
 
-  const baseSlatGeo = createBaseSlatGeometry();
   const instancedSlats: THREE.InstancedMesh[] = [];
   const slatRecords: SlatRecord[] = [];
 
-  for (let strip = 0; strip < 6; strip++) {
-    const indices = stripBuckets[strip];
+  for (let bucket = 0; bucket < 12; bucket++) {
+    const indices = buckets[bucket];
     if (indices.length === 0) continue;
-    const geo = createBeveledSlatGeometry(strip, baseSlatGeo);
+
+    const strip = Math.floor(bucket / 2);
+    const flipped = bucket % 2 === 1;
+    const vOffset = (bucket * 0.37) % 0.3;
+    const geo = createWoodSlatGeometry(strip, flipped, vOffset);
     const mesh = new THREE.InstancedMesh(geo, slatMat, indices.length);
     mesh.castShadow = useShadows;
     mesh.receiveShadow = useShadows;
-    // Required because instances span x ∈ [-24, +24] far outside the origin geometry bounding sphere
+    // Instances span far outside the origin geometry bounding sphere
     mesh.frustumCulled = false;
     scene.add(mesh);
     instancedSlats.push(mesh);
@@ -269,18 +164,38 @@ export async function startHero(
       });
     }
   }
-  baseSlatGeo.dispose();
 
-  /* ── HDR Crimson Slit Backdrop Glow ── */
-  const glowMaterial = createGlowMaterial(directOutput);
+  /* ── Interactive Crimson Glow Seen Through the Gaps ── */
+  const glowMaterial = createGlowMaterial();
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(60, 22), glowMaterial);
   glow.position.z = WALL - 1.5;
   scene.add(glow);
 
-  /* ── Portrait Relief Mesh (+ Shadow Twin only when shadows enabled) ── */
+  const reds = [-3.6, 0, 3.6].map((y) => {
+    const l = new THREE.PointLight(0xff2412, 60, 9, 1.6);
+    l.position.set(0, y, WALL - 0.95);
+    scene.add(l);
+    return l;
+  });
+
+  /* ── Key Light: casts his silhouette shadow to the left ── */
+  const key = new THREE.SpotLight(0xfff4ec, 820, 60, 0.34, 1, 1.75);
+  key.castShadow = useShadows;
+  if (useShadows) {
+    key.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
+    key.shadow.radius = 4;
+    key.shadow.bias = -0.0006;
+    key.shadow.normalBias = 0.03;
+    key.shadow.camera.near = 6;
+    key.shadow.camera.far = 40;
+  }
+  scene.add(key, key.target, new THREE.AmbientLight(0xffeee6, 0.16));
+
+  /* ── Portrait Relief Mesh (+ invisible shadow twin) ── */
+  const MH = 7.4;
+  const MW = MH * (portrait?.aspect ?? 1440 / 1090);
   let pm: THREE.ShaderMaterial | null = null;
   let him: THREE.Mesh | null = null;
-  let emptyPortraitTex: THREE.DataTexture | null = null;
 
   if (portrait) {
     const pg = createDisplacedPortraitGeometry(
@@ -289,20 +204,20 @@ export async function startHero(
       portrait.depthData,
       portrait.depthWidth,
       portrait.depthHeight,
-      0.92,
+      0.95,
       profile.portraitSegs[0],
       profile.portraitSegs[1]
     );
-    pm = createPortraitMaterial(portrait.man, portrait.depth, directOutput);
+    pm = createPortraitMaterial(portrait.man, portrait.depth);
     him = new THREE.Mesh(pg, pm);
-    him.renderOrder = 3;
+    him.renderOrder = 2;
 
     if (useShadows) {
       const cut = new THREE.Mesh(
         pg,
         new THREE.MeshBasicMaterial({
           map: portrait.man,
-          alphaTest: 0.4,
+          alphaTest: 0.5,
           side: THREE.DoubleSide,
           colorWrite: false,
           depthWrite: false,
@@ -312,151 +227,6 @@ export async function startHero(
       him.add(cut);
     }
     scene.add(him);
-  } else {
-    emptyPortraitTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
-    emptyPortraitTex.needsUpdate = true;
-  }
-
-  /* ── Adaptive Volumetric Rays (Analytical on Low/Med, 10 Steps on High) ── */
-  const godRaysMat = createVolumetricRaysMaterial(
-    WALL,
-    PITCH,
-    SLAT_WIDTH,
-    portrait ? portrait.man : emptyPortraitTex!,
-    profile.volumetricSteps,
-    directOutput
-  );
-  const godRaysMesh = new THREE.Mesh(new THREE.PlaneGeometry(46, 16), godRaysMat);
-  godRaysMesh.position.z = WALL + 1.55;
-  godRaysMesh.renderOrder = 1;
-  scene.add(godRaysMesh);
-
-  /* ── Adaptive Obsidian Floor (Analytical on Low/Med, Low-Res Reflector on High) ── */
-  let floorReflector: Reflector | null = null;
-  let floorReflMat: THREE.ShaderMaterial | null = null;
-  let analyticalFloor: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> | null = null;
-  let floorShadow: THREE.Mesh | null = null;
-  let causticsMesh: THREE.Mesh | null = null;
-  let causticsMat: THREE.ShaderMaterial | null = null;
-
-  if (profile.usePlanarReflector) {
-    floorReflector = new Reflector(new THREE.PlaneGeometry(56, 14), {
-      clipBias: 0.003,
-      textureWidth: profile.reflectorSize,
-      textureHeight: profile.reflectorSize,
-      color: 0x160e0e,
-      multisample: 0,
-      shader: createObsidianReflectorShader(WALL, directOutput),
-    });
-    floorReflector.rotation.x = -Math.PI / 2;
-    floorReflector.position.set(0, FLOOR_Y, WALL + 3.2);
-    scene.add(floorReflector);
-    floorReflMat = floorReflector.material as THREE.ShaderMaterial;
-  } else {
-    analyticalFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(56, 14),
-      createAnalyticalFloorMaterial(WALL, true)
-    );
-    analyticalFloor.rotation.x = -Math.PI / 2;
-    analyticalFloor.position.set(0, FLOOR_Y, WALL + 3.2);
-    scene.add(analyticalFloor);
-  }
-
-  if (useShadows) {
-    floorShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(56, 14),
-      new THREE.ShadowMaterial({ opacity: 0.65, color: 0x040202 })
-    );
-    floorShadow.rotation.x = -Math.PI / 2;
-    floorShadow.position.set(0, FLOOR_Y + 0.015, WALL + 3.2);
-    floorShadow.receiveShadow = true;
-    scene.add(floorShadow);
-  }
-
-  if (profile.useCaustics) {
-    causticsMat = createCausticsMaterial(WALL, directOutput);
-    causticsMat.uniforms.uGlassX.value = initHome;
-    causticsMesh = new THREE.Mesh(new THREE.PlaneGeometry(24, 10), causticsMat);
-    causticsMesh.rotation.x = -Math.PI / 2;
-    causticsMesh.position.set(0, FLOOR_Y + 0.028, WALL + 2.8);
-    causticsMesh.renderOrder = 1;
-    scene.add(causticsMesh);
-  }
-
-  /* ── Subtle Illuminated Atmospheric Dust Motes ── */
-  const dustMotes = createDustMotes(profile.dustCount, WALL, directOutput);
-  scene.add(dustMotes.points);
-
-  if (floorReflector) {
-    const originalFloorBeforeRender = floorReflector.onBeforeRender;
-    floorReflector.onBeforeRender = function (
-      renderer,
-      scn,
-      camera,
-      geometry,
-      material,
-      group
-    ) {
-      const prevShadowVis = floorShadow?.visible ?? false;
-      const prevCausticsVis = causticsMesh?.visible ?? false;
-      const prevRaysVis = godRaysMesh.visible;
-      const prevDustVis = dustMotes.points.visible;
-
-      if (floorShadow) floorShadow.visible = false;
-      if (causticsMesh) causticsMesh.visible = false;
-      godRaysMesh.visible = false;
-      dustMotes.points.visible = false;
-
-      originalFloorBeforeRender.call(
-        this,
-        renderer,
-        scn,
-        camera,
-        geometry,
-        material,
-        group
-      );
-
-      if (floorShadow) floorShadow.visible = prevShadowVis;
-      if (causticsMesh) causticsMesh.visible = prevCausticsVis;
-      godRaysMesh.visible = prevRaysVis;
-      dustMotes.points.visible = prevDustVis;
-    };
-  }
-
-  /* ── Adaptive Post-Processing Pipeline (High Tier Only) ── */
-  let composerTarget: THREE.WebGLRenderTarget | null = null;
-  let composer: EffectComposer | null = null;
-  let bloomPass: UnrealBloomPass | null = null;
-  let opticalFinishPass: ShaderPass | null = null;
-
-  if (profile.useComposer) {
-    composerTarget = new THREE.WebGLRenderTarget(1, 1, {
-      type: THREE.HalfFloatType,
-      samples: profile.composerSamples,
-    });
-    composer = new EffectComposer(R, composerTarget);
-    composer.addPass(new RenderPass(scene, cam));
-    bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.09, 0.28, 1.8);
-    composer.addPass(bloomPass);
-    opticalFinishPass = new ShaderPass(OpticalFinishShader);
-    composer.addPass(opticalFinishPass);
-    composer.addPass(new OutputPass());
-  }
-
-  // Yield before first shader compile + render slice so setup stays buttery
-  await yieldToMain();
-  if (signal?.aborted) {
-    floorReflector?.dispose();
-    composer?.dispose();
-    composerTarget?.dispose();
-    studioEnv?.dispose();
-    woodPBR.dispose();
-    portrait?.man.dispose();
-    portrait?.depth.dispose();
-    emptyPortraitTex?.dispose();
-    R.dispose();
-    return;
   }
 
   let currentMaxDpr = profile.heroMaxDpr;
@@ -465,94 +235,47 @@ export async function startHero(
   let lastRenderMs = 0;
 
   let vw = 10;
-  let home = initHome;
-  let manX = initManX;
-  let manS = initManS;
-  let baseKeyY = 3.2;
-  let spotTargetY = 0.2;
-  let columnX = 0;
+  let tall = false;
+  let home = 0;
+  let manX = 0;
+  let manS = 1;
 
   function size() {
     const w = Math.max(1, canvas.clientWidth || window.innerWidth);
     const h = Math.max(1, canvas.clientHeight || window.innerHeight);
     const dpr = Math.min(window.devicePixelRatio || 1, currentMaxDpr);
-
     R.setPixelRatio(dpr);
     R.setSize(w, h, false);
-    if (composer) {
-      composer.setPixelRatio(dpr);
-      composer.setSize(w, h);
-    }
-
-    if (floorReflMat?.uniforms.uResolution) {
-      floorReflMat.uniforms.uResolution.value.set(w * dpr, h * dpr);
-    }
-    dustMotes.material.uniforms.uPixelRatio.value = dpr;
 
     cam.aspect = w / h;
     cam.updateProjectionMatrix();
     vw = (10 * w) / h;
+    tall = w <= 820 || w <= h;
 
-    const layout = computePortraitLayout(w, h, vw, MW, MH);
-    manS = layout.manS;
-    manX = layout.manX;
-    const manY = layout.manY;
-    home = layout.home;
-
-    if (him) {
-      him.position.y = manY;
-      him.scale.setScalar(manS);
-      him.position.x = manX;
+    let manY: number;
+    if (tall) {
+      manS = Math.min(0.86, (vw * 1.15) / MW, 6.4 / MH);
+      manX = -vw * 0.02;
+      manY = 1.05;
+      home = manX + vw * 0.24;
+    } else {
+      manS = Math.min(1.06, (vw * 0.62) / MW);
+      manX = -vw * 0.5 + Math.max(vw * 0.25, MW * manS * 0.44);
+      manY = -5 + (MH * manS) / 2 - 0.15;
+      home = vw * 0.045;
     }
 
-    const portW = MW * manS;
-    const portH = MH * manS;
+    if (him) {
+      him.scale.setScalar(manS);
+      him.position.set(manX, manY, 0);
+    }
 
-    const wallBehindX = manX * WALL_DEPTH_SCALE;
-    spotTargetY = manY + portH * (layout.isStacked ? 0.08 : 0.14);
-    const wallBehindY = spotTargetY * WALL_DEPTH_SCALE;
-
-    baseKeyY = spotTargetY + portH * 0.16;
-    key.position.set(manX, baseKeyY, 7.5);
-    key.target.position.set(wallBehindX, wallBehindY, WALL);
+    key.position.set(manX + 15, 4.6, 13.5);
+    key.target.position.set(manX - 1.6, manY + 0.9, WALL);
     key.target.updateMatrixWorld();
     if (useShadows) {
       key.shadow.camera.updateProjectionMatrix();
     }
-
-    redBackLight.position.y = spotTargetY;
-    columnX = layout.isStacked
-      ? 0
-      : Math.max(-1.2, Math.min(-0.2, (manX + portW * 0.5) * 0.45));
-    centralAmberLight.position.set(
-      columnX,
-      layout.isStacked ? spotTargetY + 0.4 : 0.55,
-      -0.45
-    );
-    glowMaterial.uniforms.uViewWidth.value = vw;
-    glowMaterial.uniforms.uColumnX.value = columnX;
-    godRaysMat.uniforms.uColumnX.value = columnX;
-    if (causticsMat) {
-      causticsMat.uniforms.uGlassX.value = home;
-    }
-
-    if (pm) {
-      pm.uniforms.uKeyPos.value.copy(key.position);
-    }
-    dustMotes.material.uniforms.uKeyPos.value.copy(key.position);
-
-    const boundsX = manX - portW * 0.5;
-    const boundsY = manY - portH * 0.5;
-
-    if (him) {
-      godRaysMat.uniforms.uPortraitBounds.value.set(boundsX, boundsY, portW, portH);
-      godRaysMat.uniforms.uPortraitZ.value = him.position.z + 0.25;
-    } else {
-      godRaysMat.uniforms.uPortraitBounds.value.set(0, 0, 0, 0);
-      godRaysMat.uniforms.uPortraitZ.value = 0;
-    }
-    godRaysMat.uniforms.uViewWidth.value = vw;
-    godRaysMat.uniforms.uStill.value = still ? 1 : 0;
   }
   size();
 
@@ -565,13 +288,14 @@ export async function startHero(
 
   const move = (e: PointerEvent) => {
     const b = canvas.getBoundingClientRect();
+    if (b.width <= 0 || b.height <= 0) return;
     tx = ((e.clientX - b.left) / b.width) * 2 - 1;
     ty = 1 - ((e.clientY - b.top) / b.height) * 2;
-    const maxOffset = Math.min(MW * manS * 0.16, vw * 0.065);
-    aim = home + tx * maxOffset;
+    aim = tx * (vw / 2) * 1.1;
     lastPointer = performance.now();
   };
   window.addEventListener('pointermove', move, { passive: true });
+  window.addEventListener('pointerdown', move, { passive: true });
 
   const ease = (v: number) => {
     v = Math.min(1, Math.max(0, v));
@@ -583,6 +307,7 @@ export async function startHero(
   let isInView = true;
   let contextLost = false;
   let shadowActive = useShadows;
+  let wasPaused = false;
   const dummy = new THREE.Object3D();
 
   const watchdog = createFpsWatchdog(() => {
@@ -593,14 +318,8 @@ export async function startHero(
       R.shadowMap.enabled = false;
       key.castShadow = false;
     }
-    if (causticsMesh) causticsMesh.visible = false;
-    if (bloomPass) bloomPass.enabled = false;
-    if (opticalFinishPass) opticalFinishPass.enabled = false;
     size();
   });
-
-  const timer = new THREE.Timer();
-  timer.connect(document);
 
   function renderStep(T: number, dt: number, nowMs: number) {
     if (aim !== null && nowMs - lastPointer > 3500) {
@@ -609,17 +328,19 @@ export async function startHero(
       ty = 0;
     }
 
-    const swayAmp = Math.min(MW * manS * 0.09, vw * 0.035);
+    // Idle: light drifts from his profile to behind the name and back
     const goal =
       aim ??
       home +
         (still
           ? 0
-          : swayAmp * Math.sin((T - 2) * 0.42) * (T > 2 ? 1 : 0));
+          : (tall ? vw * 0.1 : vw * 0.13) *
+            (1 - Math.cos((T - 2) * 0.42)) *
+            (T > 2 ? 1 : 0));
 
-    const k = 1 - Math.exp(-dt * (T < 2.4 ? 1.9 : 2.8));
+    const k = 1 - Math.exp(-dt * (T < 2.4 ? 1.9 : 3.2));
     lx = still ? goal : lx + (goal - lx) * k;
-    const q = 1 - Math.exp(-dt * 2.4);
+    const q = 1 - Math.exp(-dt * 2.8);
     px += (tx - px) * q;
     py += (ty - py) * q;
 
@@ -649,32 +370,19 @@ export async function startHero(
 
     glowMaterial.uniforms.x.value = lx;
     glowMaterial.uniforms.p.value = on;
-    const colX = columnX + (lx - home) * 0.22;
-    glowMaterial.uniforms.uColumnX.value = colX;
-    godRaysMat.uniforms.uColumnX.value = colX;
-    centralAmberLight.position.x = colX;
-    centralAmberLight.intensity = 6.8 * on;
-    redBackLight.position.x = lx;
-    redBackLight.intensity = 14 * on;
-    redBounce.position.x = lx;
-    redBounce.intensity = 5.2 * on;
+    for (const l of reds) {
+      l.position.x = lx + l.position.y * 0.1;
+      l.intensity = 60 * on;
+    }
 
     if (pm) {
-      pm.uniforms.lp.value.set(lx, spotTargetY, WALL);
+      pm.uniforms.lp.value.set(lx, 0.6, WALL);
       pm.uniforms.p.value = on;
       pm.uniforms.show.value = ease((T - 0.5) / 1.8);
       pm.uniforms.t.value = T % 7;
     }
 
-    const keyOn = ease((T - 0.35) / 1.8);
-    key.intensity = 225 * keyOn;
-    if (!still) {
-      key.position.y = baseKeyY + py * 0.35;
-      if (pm) {
-        pm.uniforms.uKeyPos.value.copy(key.position);
-      }
-      dustMotes.material.uniforms.uKeyPos.value.copy(key.position);
-    }
+    key.intensity = 820 * ease((T - 0.4) / 2);
 
     if (him) {
       him.rotation.y = px * 0.075;
@@ -683,37 +391,6 @@ export async function startHero(
 
     cam.position.set(px * 1.15, py * 0.45, 20);
     cam.lookAt(0, 0, -0.6);
-    cam.updateMatrixWorld();
-
-    godRaysMat.uniforms.uLightX.value = lx;
-    godRaysMat.uniforms.uPower.value = on;
-    godRaysMat.uniforms.uTime.value = T;
-    godRaysMat.uniforms.uReveal.value = T;
-    godRaysMat.uniforms.uCamPos.value.copy(cam.position);
-
-    if (floorReflMat?.uniforms.uLightX) {
-      floorReflMat.uniforms.uLightX.value = lx;
-      floorReflMat.uniforms.uPower.value = on;
-      floorReflMat.uniforms.uTime.value = T;
-    }
-    if (analyticalFloor) {
-      analyticalFloor.material.uniforms.uLightX.value = lx;
-      analyticalFloor.material.uniforms.uPower.value = on;
-    }
-    if (causticsMat) {
-      causticsMat.uniforms.uTime.value = T;
-      causticsMat.uniforms.uLightX.value = lx;
-      causticsMat.uniforms.uPower.value = on;
-    }
-
-    dustMotes.material.uniforms.uTime.value = T;
-    dustMotes.material.uniforms.uLightX.value = lx;
-    dustMotes.material.uniforms.uPower.value = on;
-
-    if (opticalFinishPass) {
-      opticalFinishPass.uniforms.uTime.value = T;
-      opticalFinishPass.uniforms.uPower.value = on;
-    }
 
     if (
       shadowActive &&
@@ -723,11 +400,7 @@ export async function startHero(
     }
     frameCount++;
 
-    if (composer) {
-      composer.render();
-    } else {
-      R.render(scene, cam);
-    }
+    R.render(scene, cam);
     canvas.classList.add('on');
   }
 
@@ -743,18 +416,29 @@ export async function startHero(
 
   const runLoop = () => {
     if (still) return;
-    R.setAnimationLoop((timeMs) => {
-      timer.update();
-      if (contextLost || !isInView || pausedRef?.current || document.hidden) return;
-      // Idle throttling cuts continuous GPU power ~75-80% while pointer is stationary
-      const isActive = timeMs - lastPointer < 3000 || simElapsed < 4.0;
+    R.setAnimationLoop(() => {
+      if (contextLost || !isInView || pausedRef?.current || document.hidden) {
+        wasPaused = true;
+        return;
+      }
+
+      const now = performance.now();
+      const isActive = now - lastPointer < 4000 || simElapsed < 4.0;
       const targetInterval = isActive ? activeFrameInterval : idleFrameInterval;
-      if (targetInterval > 17 && timeMs - lastRenderMs < targetInterval * 0.9) return;
-      const frameDeltaMs = lastRenderMs > 0 ? timeMs - lastRenderMs : 16.6;
-      lastRenderMs = timeMs;
-      const dt = Math.min(0.05, Math.max(0.001, timer.getDelta()));
+
+      if (!wasPaused && targetInterval > 17 && now - lastRenderMs < targetInterval * 0.9) {
+        return;
+      }
+
+      const frameDeltaMs =
+        wasPaused || lastRenderMs === 0 ? 16.6 : now - lastRenderMs;
+      wasPaused = false;
+      lastRenderMs = now;
+
+      const dt = Math.min(0.05, Math.max(0.001, frameDeltaMs / 1000));
       simElapsed += dt;
-      renderStep(simElapsed, dt, timeMs);
+      renderStep(simElapsed, dt, now);
+
       if (isActive) {
         watchdog.sample(frameDeltaMs);
       }
@@ -791,6 +475,7 @@ export async function startHero(
     contextLost = false;
     frameCount = 0;
     lastRenderMs = 0;
+    wasPaused = true;
     if (still) {
       renderStep(20, 0.016, performance.now());
     } else {
@@ -806,17 +491,17 @@ export async function startHero(
       readyRafId = null;
     }
     R.setAnimationLoop(null);
-    timer.dispose();
     ro.disconnect();
     io.disconnect();
     window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerdown', move);
     canvas.removeEventListener('webglcontextlost', onContextLost);
     canvas.removeEventListener('webglcontextrestored', onContextRestored);
     canvas.classList.remove('on');
 
     const disposed = new Set<THREE.BufferGeometry | THREE.Material>();
     scene.traverse((o) => {
-      if (o instanceof THREE.Mesh || o instanceof THREE.Points) {
+      if (o instanceof THREE.Mesh) {
         if (o.geometry && !disposed.has(o.geometry)) {
           disposed.add(o.geometry);
           o.geometry.dispose();
@@ -834,14 +519,9 @@ export async function startHero(
     for (const mesh of instancedSlats) {
       mesh.dispose();
     }
-    floorReflector?.dispose();
-    composer?.dispose();
-    composerTarget?.dispose();
-    studioEnv?.dispose();
-    woodPBR.dispose();
+    wood.dispose();
     portrait?.man.dispose();
     portrait?.depth.dispose();
-    emptyPortraitTex?.dispose();
     R.dispose();
   });
 }

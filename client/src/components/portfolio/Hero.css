@@ -1,6 +1,6 @@
 .hero {
   color-scheme: dark;
-  --bg: #0A0A0A;
+  --bg: #080606;
   --ink: #F6F1EE;
   --dim: rgba(255, 255, 255, 0.84);
   --red: #D91E18;
@@ -105,14 +105,14 @@
   background:
     linear-gradient(
       to top,
-      var(--bg) 2%,
-      rgba(10, 10, 10, 0.78) 14%,
-      rgba(10, 10, 10, 0) 32%
+      var(--bg) 3%,
+      rgba(8, 6, 6, 0.85) 13%,
+      rgba(8, 6, 6, 0) 38%
     ),
     radial-gradient(
-      50% 50% at 74% 47%,
-      rgba(10, 10, 10, 0.82) 24%,
-      rgba(10, 10, 10, 0)
+      48% 46% at 76% 47%,
+      rgba(8, 6, 6, 0.72) 20%,
+      rgba(8, 6, 6, 0)
     );
 }
 
@@ -173,7 +173,7 @@
   font-family: "Outfit", var(--font-body);
   font-weight: 500;
   font-size: 1rem;
-  line-height: 1.45;
+  line-height: 1.5;
   text-transform: none;
   letter-spacing: 0.02em;
   color: rgba(255, 255, 255, 0.82);
@@ -187,15 +187,33 @@
 }
 
 .hero .role-rotating {
-  display: flex;
+  display: grid;
   align-items: center;
-  min-height: 1.5em;
+  min-height: 1.5rem;
+  overflow: hidden;
+}
+
+.hero .role-sizer,
+.hero .role-rotate-text {
+  grid-area: 1 / 1;
+  width: 100%;
+}
+
+.hero .role-sizer {
+  display: grid;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hero .role-sizer-item {
+  grid-area: 1 / 1;
 }
 
 .hero .role-rotate-text {
   display: inline-flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
 }
 
 .hero .act {
